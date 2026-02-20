@@ -1,7 +1,7 @@
 defmodule TftpSync.Http do
   @stats_path "/api/tftp/stats"
   @files_path "/api/tftp/files"
-  @default_max_attempts 3
+  defp max_attempts, do: Application.get_env(:tftp_sync, :max_retries, 3)
 
   defp retry_sleep(attempt) do
     # simple backoff: 100ms, 300ms, 1000ms
@@ -70,33 +70,30 @@ defmodule TftpSync.Http do
     request_with_retry(:delete, url, [{"connection", "close"}], nil, {:delete, filename}, 1)
   end
 
-  defp request_with_retry(method, url, headers \\ [], body \\ nil, operation, attempt)
-
-  defp request_with_retry(_method, url, _headers, _body, op, attempt)
-       when attempt > @default_max_attempts do
-    require Logger
-    Logger.error("HTTP max retries exceeded for #{inspect(op)} to #{url}")
-    {:error, {:max_retries_exceeded, op}}
-  end
-
   defp request_with_retry(method, url, headers, body, op, attempt) do
-    case request(method, url, headers, body) do
-      {:ok, %{status: status}} = ok when status in 200..399 ->
-        ok
+    require Logger
 
-      {:ok, %{status: status}} = resp when status in 400..499 ->
-        # client error, do not retry
-        resp
+    if attempt > max_attempts() do
+      Logger.error("HTTP max retries exceeded for #{inspect(op)} to #{url}")
+      {:error, {:max_retries_exceeded, op}}
+    else
+      case request(method, url, headers, body) do
+        {:ok, %{status: status}} = ok when status in 200..399 ->
+          ok
 
-      {:ok, %{status: _status}} ->
-        :timer.sleep(retry_sleep(attempt))
-        request_with_retry(method, url, headers, body, op, attempt + 1)
+        {:ok, %{status: status}} = resp when status in 400..499 ->
+          # client error, do not retry
+          resp
 
-      {:error, reason} ->
-        require Logger
-        Logger.error("HTTP error for #{inspect(op)} to #{url}: #{inspect(reason)} (attempt #{attempt})")
-        :timer.sleep(retry_sleep(attempt))
-        request_with_retry(method, url, headers, body, {:op_error, op, reason}, attempt + 1)
+        {:ok, %{status: _status}} ->
+          :timer.sleep(retry_sleep(attempt))
+          request_with_retry(method, url, headers, body, op, attempt + 1)
+
+        {:error, reason} ->
+          Logger.error("HTTP error for #{inspect(op)} to #{url}: #{inspect(reason)} (attempt #{attempt})")
+          :timer.sleep(retry_sleep(attempt))
+          request_with_retry(method, url, headers, body, {:op_error, op, reason}, attempt + 1)
+      end
     end
   end
 

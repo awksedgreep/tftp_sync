@@ -21,8 +21,8 @@ Wants=network-online.target
 Type=simple
 WorkingDirectory=$APP_DIR
 Environment=MIX_ENV=prod
-Environment=PATH=/root/.asdf/shims:/root/.asdf/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=/root/.asdf/shims/mix run --no-halt
+Environment=HOME=/root
+ExecStart=/root/.asdf/installs/elixir/1.19.3-otp-28/bin/mix run --no-halt
 Restart=always
 RestartSec=5
 
