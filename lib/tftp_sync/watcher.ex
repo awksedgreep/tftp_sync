@@ -2,6 +2,8 @@ defmodule TftpSync.Watcher do
   use GenServer
   require Logger
 
+  @file_cache :tftp_sync_file_cache
+
   def start_link(_args) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
   end
@@ -18,12 +20,15 @@ defmodule TftpSync.Watcher do
 
     abs_source_dir = Path.expand(source_dir)
 
+    # ETS cache of {path, {mtime, size}} to skip unchanged files
+    :ets.new(@file_cache, [:named_table, :set, :public])
+
     {:ok, watcher_pid} = FileSystem.start_link(dirs: [abs_source_dir])
     FileSystem.subscribe(watcher_pid)
 
-    # Run initial sync on startup
+    # Run initial sync on startup (populates the cache)
     Logger.info("starting initial sync of #{abs_source_dir} to #{api_url}")
-    _ = TftpSync.run_once(abs_source_dir, api_url, opts)
+    _ = TftpSync.run_once(abs_source_dir, api_url, opts, &cache_file_stat/1)
 
     # schedule a daily full resync as a safety net for missed events
     schedule_resync()
@@ -39,8 +44,6 @@ defmodule TftpSync.Watcher do
 
   @impl true
   def handle_info({:file_event, _watcher_pid, {path, events}}, %{source_dir: source_dir, api_url: api_url, opts: opts} = state) do
-    Logger.debug("file event: #{inspect({path, events})}")
-
     rel_path = Path.relative_to(path, source_dir)
 
     cond do
@@ -48,12 +51,17 @@ defmodule TftpSync.Watcher do
         :ok
 
       Enum.any?(events, &(&1 in [:removed, :deleted])) ->
+        :ets.delete(@file_cache, path)
+
         unless Map.get(opts, :no_delete_remote, false) do
           _ = TftpSync.delete_remote(api_url, rel_path, opts)
         end
 
       File.regular?(path) ->
-        _ = TftpSync.sync_file(source_dir, api_url, rel_path, opts)
+        if file_changed?(path) do
+          _ = TftpSync.sync_file(source_dir, api_url, rel_path, opts)
+          cache_file_stat(path)
+        end
 
       true ->
         :ok
@@ -66,7 +74,7 @@ defmodule TftpSync.Watcher do
   def handle_info(:resync, %{source_dir: source_dir, api_url: api_url, opts: opts} = state) do
     Logger.info("running scheduled full resync")
 
-    _ = TftpSync.run_once(source_dir, api_url, opts)
+    _ = TftpSync.run_once(source_dir, api_url, opts, &cache_file_stat/1)
 
     schedule_resync()
 
@@ -80,5 +88,29 @@ defmodule TftpSync.Watcher do
   defp schedule_resync do
     # 24 hours in milliseconds
     :timer.send_after(86_400_000, :resync)
+  end
+
+  defp file_changed?(path) do
+    case File.stat(path) do
+      {:ok, %{mtime: mtime, size: size}} ->
+        case :ets.lookup(@file_cache, path) do
+          [{^path, {^mtime, ^size}}] -> false
+          _ -> true
+        end
+
+      {:error, _} ->
+        true
+    end
+  end
+
+  @doc false
+  def cache_file_stat(path) do
+    case File.stat(path) do
+      {:ok, %{mtime: mtime, size: size}} ->
+        :ets.insert(@file_cache, {path, {mtime, size}})
+
+      {:error, _} ->
+        :ok
+    end
   end
 end

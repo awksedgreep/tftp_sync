@@ -1,7 +1,7 @@
 defmodule TftpSync do
   require Logger
 
-  def run_once(source_dir, api_url, opts \\ %{}) do
+  def run_once(source_dir, api_url, opts \\ %{}, on_upload \\ nil) do
     with {:ok, local_files} <- list_local_files(source_dir),
          {:ok, remote_files} <- TftpSync.Http.get_files(api_url) do
       local_set = MapSet.new(local_files)
@@ -16,6 +16,11 @@ defmodule TftpSync do
 
       Enum.each(uploads, fn rel_path ->
         _ = sync_file(source_dir, api_url, rel_path, opts)
+
+        if on_upload do
+          full_path = Path.join(source_dir, rel_path)
+          on_upload.(full_path)
+        end
       end)
 
       Enum.each(deletes, fn rel_path ->
